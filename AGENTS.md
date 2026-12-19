@@ -1,5 +1,7 @@
 # Working with this repository
 
+Start with the [local Rattle wiki](rattle-wiki/README.md) for the build workflow, proof examples and browser integration notes. Keep the relevant page up to date when you confirm a new workflow or discover a pitfall.
+
 Rattle is a Rust-like language whose contracts and proofs are written in AnTT, a proof assistant. Neither is Rust, Lean or Agda, so read the matching skill before you write any.
 
 | To write | Read |
