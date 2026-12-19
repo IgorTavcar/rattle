@@ -1,0 +1,21 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.tetris.crate.given use full-given, settle-given
+use Rattle.tetris.specs as specs
+from RattleGenerated.Prelude use length, ◌++◌, ◌-◌, ◌≡◌, ◌≤◌
+
+abbrev pub full {𝓁} : full-given {𝓁, _}
+full = record {
+  loop-cell = λ now. specs.full now.cell-iterator ≡ specs.full now.row.now;
+}
+
+abbrev pub settle {𝓁} : settle-given {𝓁, _}
+settle = record {
+  loop-row = λ now. now.kept ++ specs.unfinished now.row-iterator ≡ specs.unfinished now.rows.now;
+  loop-board = λ now.
+    (now.board ≡ specs.blanks (now.for-counter - length now.kept)) × (now.kept ≡ specs.unfinished now.rows.now)
+      × (length now.kept ≤ now.for-counter) × (now.for-counter ≤ length now.rows.now)
+      × (now.for-end ≡ length now.rows.now);
+  loop-row-2 = λ now. now.board ++ now.row-iterator ≡ specs.settle now.rows.now;
+}

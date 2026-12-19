@@ -1,0 +1,82 @@
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from native.List use length, length-append
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- A row is a list of colors, where 0 is an empty cell.
+abbrev pub full : List ℕ → Bool
+full [] = true
+full (c ∷ row) = cond (eqb c 0) false (full row)
+
+-- What line clearing keeps, in order.
+abbrev pub unfinished : List (List ℕ) → List (List ℕ)
+unfinished [] = []
+unfinished (row ∷ rows) = cond (full row) [] [ row ] ++ unfinished rows
+
+abbrev pub blank : List ℕ
+blank = [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+
+abbrev pub blanks : ℕ → List (List ℕ)
+blanks zero = []
+blanks (suc n) = blank ∷ blanks n
+
+-- Clearing drops the full rows and puts as many blank ones on top.
+abbrev pub settle : List (List ℕ) → List (List ℕ)
+settle rows = blanks (length rows - length (unfinished rows)) ++ unfinished rows
+
+-- The usual table: single, double, triple, tetris.
+abbrev pub points : ℕ → ℕ → ℕ
+points lines level =
+  cond (eqb lines 1) 100 (cond (eqb lines 2) 300 (cond (eqb lines 3) 500 (cond (eqb lines 4) 800 0))) * level
+
+-- A quarter turn inside a box of `n` by `n` cells.
+abbrev pub turn_x : ℕ → ℕ → ℕ
+turn_x n y = n - 1 - y
+
+pub length-blanks : (n : ℕ) → length (blanks n) ≡ n
+length-blanks zero = refl
+length-blanks (suc n) = grind (length-blanks n)
+
+pub unfinished-shorter : (rows : List (List ℕ)) → length (unfinished rows) ≤ length rows
+unfinished-shorter [] = omega
+unfinished-shorter (row ∷ rows) = go (full row) (unfinished-shorter rows)
+  where
+    go : (b : Bool) → length (unfinished rows) ≤ length rows →
+      length (cond b [] [ row ] ++ unfinished rows) ≤ suc (length rows)
+    go true ih = omega
+    go false ih = omega
+
+-- Clearing never changes the height of the board.
+pub settle-height : (rows : List (List ℕ)) → length (settle rows) ≡ length rows
+settle-height rows = grind (
+  length-append (blanks (length rows - length (unfinished rows))) (unfinished rows),
+  length-blanks (length rows - length (unfinished rows)), unfinished-shorter rows)
+
+pub unfinished-again : (rows : List (List ℕ)) → unfinished (unfinished rows) ≡ unfinished rows
+unfinished-again [] = refl
+unfinished-again (row ∷ rows) = go (full row) refl (unfinished-again rows)
+  where
+    go : (b : Bool) → full row ≡ b → unfinished (unfinished rows) ≡ unfinished rows →
+      unfinished (cond b [] [ row ] ++ unfinished rows) ≡ cond b [] [ row ] ++ unfinished rows
+    go true _ ih = ih
+    go false e ih = grind_qf
+
+pub unfinished-blanks : (n : ℕ) (rows : List (List ℕ)) →
+  unfinished (blanks n ++ rows) ≡ blanks n ++ unfinished rows
+unfinished-blanks zero rows = refl
+unfinished-blanks (suc n) rows = ap (λ l. blank ∷ l) (unfinished-blanks n rows)
+
+-- There is nothing left to clear, so no row of the settled board is full.
+pub settle-clean : (rows : List (List ℕ)) → unfinished (settle rows) ≡ settle rows
+settle-clean rows =
+  unfinished-blanks (length rows - length (unfinished rows)) (unfinished rows)
+    ∙ ap (λ l. blanks (length rows - length (unfinished rows)) ++ l) (unfinished-again rows)
+
+-- Every quarter turn stays in its box, and four of them change nothing.
+pub turn-inside : (n y : ℕ) → y < n → turn_x n y < n
+turn-inside n y h = omega
+
+pub turn-twice : (n y : ℕ) → y < n → turn_x n (turn_x n y) ≡ y
+turn-twice n y h = omega

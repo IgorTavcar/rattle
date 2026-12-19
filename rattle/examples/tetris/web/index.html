@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tetris</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 3 2'><path fill='%23b07ae8' d='M1 0h1v1h1v1H0V1h1z'/></svg>">
+<link rel="stylesheet" href="style.css">
+<main>
+<section class="side left">
+<div class="box"><h2>Hold</h2><canvas id="hold" width="160" height="120"></canvas></div>
+<dl>
+<div><dt>Score</dt><dd id="score">0</dd></div>
+<div><dt>Best</dt><dd id="best">0</dd></div>
+<div><dt>Level</dt><dd id="level">1</dd></div>
+<div><dt>Lines</dt><dd id="lines">0</dd></div>
+</dl>
+</section>
+<div class="well">
+<canvas id="board" width="400" height="800" role="img" aria-label="Board, ten columns by twenty rows"></canvas>
+<div id="cover">
+<h1 id="title">Tetris</h1>
+<button id="play">Play</button>
+<button id="restart" hidden>New game</button>
+</div>
+</div>
+<section class="side right">
+<div class="box"><h2>Next</h2><canvas id="next" width="160" height="500"></canvas></div>
+<button id="pause" hidden>Pause</button>
+</section>
+<ul class="keys">
+<li><kbd>←</kbd> <kbd>→</kbd> move</li>
+<li><kbd>↓</kbd> soft drop</li>
+<li><kbd>Space</kbd> hard drop</li>
+<li><kbd>↑</kbd> <kbd>X</kbd> turn</li>
+<li><kbd>Z</kbd> turn back</li>
+<li><kbd>C</kbd> hold</li>
+<li><kbd>P</kbd> pause</li>
+</ul>
+<nav aria-label="Controls">
+<button data-action="left" aria-label="Left">←</button>
+<button data-action="right" aria-label="Right">→</button>
+<button data-action="down" aria-label="Soft drop">↓</button>
+<button data-action="turn" aria-label="Turn">↻</button>
+<button data-action="hold">Hold</button>
+<button data-action="drop">Drop</button>
+</nav>
+</main>
+<p id="status" role="status"></p>
+<script src="game.js"></script>
+</html>

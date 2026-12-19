@@ -1,0 +1,607 @@
+#![dialect(Rust)]
+
+use std::io::{self, Write};
+
+const WIDTH: i32 = 10;
+const HEIGHT: i32 = 24;
+// Pieces enter in rows that the player doesn't see.
+const HIDDEN: usize = 4;
+const LOCK_FRAMES: u32 = 30;
+const LOCK_MOVES: u32 = 15;
+
+type Point = (i32, i32);
+type Row = [u32; 10];
+
+#[total]
+fn full(row: &[u32]) -> bool
+    ensures { result ≡ specs.full row.now }
+{
+    for &cell in row {
+        if cell == 0 {
+            return false;
+        }
+    }
+    true
+}
+
+// Drops the full rows and puts as many blank ones on top.
+fn settle(rows: &[Row]) -> Vec<Row>
+    ensures { result ≡ specs.settle rows.now }
+{
+    let mut kept: Vec<Row> = Vec::new();
+    for row in rows {
+        if !full(row) {
+            kept.push(*row);
+        }
+    }
+    let mut board: Vec<Row> = Vec::new();
+    for _ in kept.len()..rows.len() {
+        board.push([0; 10]);
+    }
+    for row in kept {
+        board.push(row);
+    }
+    board
+}
+
+fn points(lines: u32, level: u32) -> u32
+    ensures { result ≡ specs.points lines level }
+{
+    let base = if lines == 1 {
+        100
+    } else if lines == 2 {
+        300
+    } else if lines == 3 {
+        500
+    } else if lines == 4 {
+        800
+    } else {
+        0
+    };
+    base * level
+}
+
+// Frames that a piece takes to fall by one row, at 60 frames a second.
+#[total]
+fn gravity(level: u32) -> u32
+    ensures { 1 ≤ result }
+{
+    match level {
+        0 | 1 => 60,
+        2 => 48,
+        3 => 37,
+        4 => 28,
+        5 => 21,
+        6 => 16,
+        7 => 11,
+        8 => 8,
+        9 => 6,
+        10 => 4,
+        11 => 3,
+        12 => 2,
+        _ => 1,
+    }
+}
+
+// I, O, T, S, Z, J and L are 1 to 7, each inside a box that it turns in.
+fn shape(kind: u32, turns: u32) -> Vec<Point> {
+    let (size, mut cells) = match kind {
+        1 => (4, vec![(0, 1), (1, 1), (2, 1), (3, 1)]),
+        2 => (2, vec![(0, 0), (1, 0), (0, 1), (1, 1)]),
+        3 => (3, vec![(1, 0), (0, 1), (1, 1), (2, 1)]),
+        4 => (3, vec![(1, 0), (2, 0), (0, 1), (1, 1)]),
+        5 => (3, vec![(0, 0), (1, 0), (1, 1), (2, 1)]),
+        6 => (3, vec![(0, 0), (0, 1), (1, 1), (2, 1)]),
+        _ => (3, vec![(2, 0), (0, 1), (1, 1), (2, 1)]),
+    };
+    for _ in 0..turns {
+        let mut turned = Vec::new();
+        for &(x, y) in &cells {
+            turned.push((size - 1 - y, x));
+        }
+        cells = turned;
+    }
+    cells
+}
+
+// The offsets to try when a piece turns from one state to the next, with y down.
+fn kicks(kind: u32, from: u32, to: u32) -> Vec<Point> {
+    let clockwise = to == (from + 1) % 4;
+    // A turn back tries the opposite offsets of the turn that it undoes.
+    let start = if clockwise { from } else { to };
+    let (table, sign) = if kind == 1 {
+        if start % 2 == 0 {
+            (vec![(0, 0), (-2, 0), (1, 0), (-2, 1), (1, -2)], if start == 0 { 1 } else { -1 })
+        } else {
+            (vec![(0, 0), (-1, 0), (2, 0), (-1, -2), (2, 1)], if start == 1 { 1 } else { -1 })
+        }
+    } else {
+        match start {
+            0 => (vec![(0, 0), (-1, 0), (-1, -1), (0, 2), (-1, 2)], 1),
+            1 => (vec![(0, 0), (1, 0), (1, 1), (0, -2), (1, -2)], 1),
+            2 => (vec![(0, 0), (1, 0), (1, -1), (0, 2), (1, 2)], 1),
+            _ => (vec![(0, 0), (-1, 0), (-1, 1), (0, -2), (-1, -2)], 1),
+        }
+    };
+    let sign = if clockwise { sign } else { -sign };
+    let mut offsets = Vec::new();
+    for (x, y) in table {
+        offsets.push((x * sign, y * sign));
+    }
+    offsets
+}
+
+struct Game {
+    board: Vec<Row>,
+    kind: u32,
+    turns: u32,
+    at: Point,
+    queue: Vec<u32>,
+    held: u32,
+    can_hold: bool,
+    seed: u32,
+    score: u32,
+    lines: u32,
+    over: bool,
+    // Frames since the piece last fell, and frames that it has rested.
+    falling: u32,
+    resting: u32,
+    // Moves that put off the lock, and the lowest row reached.
+    moves: u32,
+    lowest: i32,
+    cleared: Vec<usize>,
+}
+
+impl Game {
+    fn new(seed: u32) -> Game {
+        let mut board: Vec<Row> = Vec::new();
+        for _ in 0..HEIGHT {
+            board.push([0; 10]);
+        }
+        let mut game = Game {
+            board,
+            kind: 1,
+            turns: 0,
+            at: (0, 0),
+            queue: Vec::new(),
+            held: 0,
+            can_hold: true,
+            // Zero would stay zero.
+            seed: if seed == 0 { 1 } else { seed },
+            score: 0,
+            lines: 0,
+            over: false,
+            falling: 0,
+            resting: 0,
+            moves: 0,
+            lowest: 0,
+            cleared: Vec::new(),
+        };
+        let kind = game.draw();
+        game.enter(kind);
+        game
+    }
+
+    fn level(&self) -> u32 {
+        1 + self.lines / 10
+    }
+
+    fn random(&mut self, below: u32) -> u32 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 17;
+        self.seed ^= self.seed << 5;
+        self.seed % below
+    }
+
+    // Deals from shuffled bags of all seven pieces.
+    fn draw(&mut self) -> u32 {
+        while self.queue.len() < 6 {
+            let mut bag = vec![1, 2, 3, 4, 5, 6, 7];
+            while !bag.is_empty() {
+                let i = self.random(bag.len() as u32) as usize;
+                let kind = bag.remove(i);
+                self.queue.push(kind);
+            }
+        }
+        self.queue.remove(0)
+    }
+
+    fn enter(&mut self, kind: u32) {
+        self.kind = kind;
+        self.turns = 0;
+        self.at = (if kind == 2 { 4 } else { 3 }, HIDDEN as i32 - 2);
+        self.falling = 0;
+        self.resting = 0;
+        self.moves = 0;
+        self.lowest = self.at.1;
+        if !self.fits(0, self.at) {
+            self.over = true;
+        } else {
+            self.fall();
+        }
+    }
+
+    fn fits(&self, turns: u32, at: Point) -> bool {
+        for (dx, dy) in shape(self.kind, turns) {
+            let x = at.0 + dx;
+            let y = at.1 + dy;
+            if x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT {
+                return false;
+            }
+            if self.board[y as usize][x as usize] != 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn fall(&mut self) -> bool {
+        let below = (self.at.0, self.at.1 + 1);
+        if !self.fits(self.turns, below) {
+            return false;
+        }
+        self.at = below;
+        self.falling = 0;
+        if below.1 > self.lowest {
+            self.lowest = below.1;
+            self.resting = 0;
+            self.moves = 0;
+        }
+        true
+    }
+
+    fn landing(&self) -> Point {
+        let mut y = self.at.1;
+        while self.fits(self.turns, (self.at.0, y + 1)) {
+            y += 1;
+        }
+        (self.at.0, y)
+    }
+
+    // A move or a turn puts off the lock, but only so many times.
+    fn place(&mut self, turns: u32, at: Point) -> bool {
+        if !self.fits(turns, at) {
+            return false;
+        }
+        self.turns = turns;
+        self.at = at;
+        if self.moves < LOCK_MOVES {
+            self.moves += 1;
+            self.resting = 0;
+        }
+        true
+    }
+
+    fn rotate(&mut self, by: u32) {
+        let turns = (self.turns + by) % 4;
+        for (dx, dy) in kicks(self.kind, self.turns, turns) {
+            if self.place(turns, (self.at.0 + dx, self.at.1 + dy)) {
+                return;
+            }
+        }
+    }
+
+    fn hold(&mut self) {
+        if !self.can_hold {
+            return;
+        }
+        let kind = if self.held == 0 { self.draw() } else { self.held };
+        self.held = self.kind;
+        self.enter(kind);
+        self.can_hold = false;
+    }
+
+    fn lock(&mut self) {
+        let mut seen = false;
+        for (dx, dy) in shape(self.kind, self.turns) {
+            let y = (self.at.1 + dy) as usize;
+            self.board[y][(self.at.0 + dx) as usize] = self.kind;
+            if y >= HIDDEN {
+                seen = true;
+            }
+        }
+        if !seen {
+            self.over = true;
+            return;
+        }
+        let mut count = 0;
+        for y in 0..self.board.len() {
+            if full(&self.board[y]) {
+                self.cleared.push(y);
+                count += 1;
+            }
+        }
+        self.board = settle(&self.board);
+        self.score += points(count, self.level());
+        self.lines += count;
+        self.can_hold = true;
+        let kind = self.draw();
+        self.enter(kind);
+    }
+
+    fn frame(&mut self) {
+        if self.fits(self.turns, (self.at.0, self.at.1 + 1)) {
+            self.falling += 1;
+            if self.falling >= gravity(self.level()) {
+                self.fall();
+            }
+        } else {
+            self.falling = 0;
+            self.resting += 1;
+            if self.resting >= LOCK_FRAMES {
+                self.lock();
+            }
+        }
+    }
+
+    fn step(&mut self, action: &str) {
+        if self.over {
+            return;
+        }
+        match action {
+            "tick" => self.frame(),
+            "left" => {
+                self.place(self.turns, (self.at.0 - 1, self.at.1));
+            }
+            "right" => {
+                self.place(self.turns, (self.at.0 + 1, self.at.1));
+            }
+            "turn" => self.rotate(1),
+            "back" => self.rotate(3),
+            "down" => {
+                if self.fall() {
+                    self.score += 1;
+                }
+            }
+            "drop" => {
+                let at = self.landing();
+                self.score += 2 * (at.1 - self.at.1) as u32;
+                self.at = at;
+                self.lock();
+            }
+            "hold" => self.hold(),
+            _ => {}
+        }
+    }
+
+    // Seen cells, row by row. A falling piece is 1 to 7 and its landing 8.
+    fn cells(&self) -> Vec<u32> {
+        let mut board = self.board.clone();
+        if !self.over {
+            let landing = self.landing();
+            for (at, color) in [(landing, 8), (self.at, self.kind)] {
+                for (dx, dy) in shape(self.kind, self.turns) {
+                    board[(at.1 + dy) as usize][(at.0 + dx) as usize] = color;
+                }
+            }
+        }
+        let mut cells = Vec::new();
+        for y in HIDDEN..board.len() {
+            for cell in board[y] {
+                cells.push(cell);
+            }
+        }
+        cells
+    }
+
+    fn show(&self) {
+        let mut next = Vec::new();
+        for i in 0..5 {
+            next.push(self.queue[i]);
+        }
+        let mut cleared = Vec::new();
+        for &y in &self.cleared {
+            if y >= HIDDEN {
+                cleared.push(y - HIDDEN);
+            }
+        }
+        println!(
+            "[{}, {}, {}, {}, {}, {}, {:?}, {:?}, {:?}]",
+            self.score, self.lines, self.level(), self.over, self.held, self.can_hold,
+            next, cleared, self.cells()
+        );
+        io::stdout().flush().unwrap();
+    }
+}
+
+// One line is a batch of actions, such as `left turn tick tick` or `reset 42`.
+// It gets one line back.
+fn main() {
+    let mut game = Game::new(1);
+    loop {
+        let mut line = String::new();
+        if io::stdin().read_line(&mut line).unwrap() == 0 {
+            break;
+        }
+        game.cleared = Vec::new();
+        let mut reset = false;
+        for word in line.split_whitespace() {
+            if word == "reset" {
+                reset = true;
+            } else if reset {
+                game = Game::new(word.parse::<u32>().unwrap_or(1));
+                reset = false;
+            } else {
+                game.step(word);
+            }
+        }
+        game.show();
+    }
+}
+
+#[cfg(test)]
+fn with(kind: u32) -> Game {
+    let mut game = Game::new(1);
+    game.enter(kind);
+    game
+}
+
+#[cfg(test)]
+fn steps(game: &mut Game, action: &str, count: u32) {
+    for _ in 0..count {
+        game.step(action);
+    }
+}
+
+#[test]
+fn bags_hold_every_piece() {
+    let mut game = Game::new(42);
+    let mut kinds = vec![game.kind];
+    while kinds.len() < 70 {
+        let kind = game.draw();
+        kinds.push(kind);
+    }
+    for bag in 0..10 {
+        let mut seen = [0; 8];
+        for i in 0..7 {
+            seen[kinds[bag * 7 + i] as usize] += 1;
+        }
+        assert_eq!(seen, [0, 1, 1, 1, 1, 1, 1, 1]);
+    }
+}
+
+#[test]
+fn walls_stop_every_turn_of_every_piece() {
+    for kind in 1..8 {
+        for turns in 0..4 {
+            let mut game = with(kind);
+            steps(&mut game, "turn", turns);
+            for action in ["left", "right"] {
+                steps(&mut game, action, 12);
+                let mut edge = false;
+                for (dx, _) in shape(kind, game.turns) {
+                    let x = game.at.0 + dx;
+                    assert!(x >= 0 && x < WIDTH);
+                    if x == 0 && action == "left" || x == WIDTH - 1 && action == "right" {
+                        edge = true;
+                    }
+                }
+                assert!(edge);
+            }
+        }
+    }
+}
+
+#[test]
+fn turning_back_undoes_a_turn() {
+    for kind in 1..8 {
+        let mut game = with(kind);
+        steps(&mut game, "down", 6);
+        let at = game.at;
+        for _ in 0..4 {
+            game.step("turn");
+        }
+        assert_eq!(game.at, at);
+        assert_eq!(game.turns, 0);
+        game.step("back");
+        assert_eq!(game.turns, 3);
+        game.step("turn");
+        assert_eq!(game.at, at);
+    }
+}
+
+#[test]
+fn turns_kick_off_the_walls() {
+    // An upright I against the left wall has no room to turn without a kick.
+    let mut game = with(1);
+    steps(&mut game, "down", 5);
+    game.step("turn");
+    steps(&mut game, "left", 9);
+    assert_eq!(game.at.0, -2);
+    game.step("turn");
+    assert_eq!(game.turns, 2);
+    assert_eq!(game.at.0, 0);
+}
+
+#[test]
+fn four_lines_at_once() {
+    let mut game = with(1);
+    for y in 20..24 {
+        game.board[y] = [2; 10];
+        game.board[y][9] = 0;
+    }
+    game.board[19][0] = 5;
+    game.step("turn");
+    steps(&mut game, "right", 9);
+    let fallen = game.landing().1 - game.at.1;
+    game.step("drop");
+    assert_eq!(game.lines, 4);
+    assert_eq!(game.score, 800 + 2 * fallen as u32);
+    assert_eq!(game.cleared, vec![20, 21, 22, 23]);
+    assert_eq!(game.board.len(), 24);
+    // What lay above comes down by four rows.
+    assert_eq!(game.board[23], [5, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(game.board[22], [0; 10]);
+}
+
+#[test]
+fn split_lines_keep_their_order() {
+    let mut rows = vec![[0; 10]; 24];
+    rows[20] = [1; 10];
+    rows[21][3] = 2;
+    rows[22] = [1; 10];
+    rows[23][4] = 3;
+    let settled = settle(&rows);
+    assert_eq!(settled.len(), 24);
+    assert_eq!(settled[22][3], 2);
+    assert_eq!(settled[23][4], 3);
+    assert_eq!(settled[21], [0; 10]);
+}
+
+#[test]
+fn a_resting_piece_locks_after_half_a_second() {
+    let mut game = with(2);
+    steps(&mut game, "down", 30);
+    steps(&mut game, "tick", 29);
+    assert_eq!(game.board[23], [0; 10]);
+    game.step("left");
+    steps(&mut game, "tick", 29);
+    assert_eq!(game.board[23], [0; 10]);
+    game.step("tick");
+    assert_eq!(game.board[23], [0, 0, 0, 2, 2, 0, 0, 0, 0, 0]);
+}
+
+#[test]
+fn moves_cannot_put_off_the_lock_forever() {
+    let mut game = with(2);
+    steps(&mut game, "down", 30);
+    for i in 0..60 {
+        game.step(if i % 2 == 0 { "left" } else { "right" });
+        game.step("tick");
+    }
+    assert!(game.board[23] != [0; 10]);
+}
+
+#[test]
+fn gravity_takes_a_second_at_level_one() {
+    let mut game = with(3);
+    let y = game.at.1;
+    steps(&mut game, "tick", 59);
+    assert_eq!(game.at.1, y);
+    game.step("tick");
+    assert_eq!(game.at.1, y + 1);
+}
+
+#[test]
+fn one_hold_for_each_piece() {
+    let mut game = with(3);
+    let next = game.queue[0];
+    game.step("hold");
+    assert_eq!(game.held, 3);
+    assert_eq!(game.kind, next);
+    game.step("hold");
+    assert_eq!(game.held, 3);
+    game.step("drop");
+    game.step("hold");
+    assert_eq!(game.kind, 3);
+}
+
+#[test]
+fn a_full_board_ends_the_game() {
+    let mut game = Game::new(7);
+    steps(&mut game, "drop", 40);
+    assert!(game.over);
+    let score = game.score;
+    game.step("drop");
+    assert_eq!(game.score, score);
+}

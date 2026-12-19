@@ -1,0 +1,12 @@
+load("//bazel:rules.bzl", "rattle_binary", "rattle_test")
+
+rattle_binary(
+    name = "tetris",
+    deps = ["//library/std"],
+)
+
+rattle_test(
+    name = "tetris_test",
+    size = "small",
+    crate = ":tetris",
+)
